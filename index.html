@@ -1,14 +1,17 @@
 <!DOCTYPE html>
 <html lang="pt-br" class="light">
+
 <head>
-    <meta charset="utf-8"/>
-    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1.0" name="viewport" />
     <title>LifeScore | A Nota Real da Sua Vida</title>
     <!-- Tailwind com plugins para performance e design responsivo -->
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;400;600;700;800&display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-    
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;400;600;700;800&display=swap"
+        rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
+        rel="stylesheet" />
+
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
         import { getAuth, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
@@ -35,7 +38,7 @@
             const toast = document.getElementById('global-toast');
             document.getElementById('toast-message').innerText = message;
             document.getElementById('toast-icon').innerText = icon;
-            
+
             toast.classList.remove('hidden');
             setTimeout(() => toast.classList.replace('translate-y-20', 'translate-y-0'), 10);
             setTimeout(() => {
@@ -75,7 +78,7 @@
                 img.onload = () => {
                     const canvas = document.createElement('canvas'), MAX = 300;
                     let w = img.width, h = img.height;
-                    if (w > h) { if (w > MAX) { h *= MAX/w; w = MAX; } } else { if (h > MAX) { w *= MAX/h; h = MAX; } }
+                    if (w > h) { if (w > MAX) { h *= MAX / w; w = MAX; } } else { if (h > MAX) { w *= MAX / h; h = MAX; } }
                     canvas.width = w; canvas.height = h;
                     canvas.getContext('2d').drawImage(img, 0, 0, w, h);
                     const base64 = canvas.toDataURL('image/jpeg', 0.6);
@@ -87,7 +90,7 @@
         };
 
         // Auth handlers
-        window.handleGoogleLogin = async () => { try { await signInWithPopup(auth, googleProvider); } catch(e) { showModal("Erro", e.message, 'error'); } };
+        window.handleGoogleLogin = async () => { try { await signInWithPopup(auth, googleProvider); } catch (e) { showModal("Erro", e.message, 'error'); } };
         window.handleEmailAuth = async () => {
             const email = document.getElementById('auth-email').value, pass = document.getElementById('auth-pass').value, name = document.getElementById('auth-name')?.value;
             if (!email || !pass) return showModal("Aviso", "Preencha os campos.", 'warning');
@@ -96,9 +99,9 @@
                     const cred = await createUserWithEmailAndPassword(auth, email, pass);
                     await updateProfile(cred.user, { displayName: name || "Usuário" });
                 } else await signInWithEmailAndPassword(auth, email, pass);
-            } catch(e) { 
+            } catch (e) {
                 const msg = e.code === 'auth/invalid-credential' ? "E-mail ou senha incorretos." : "Falha na autenticação.";
-                showModal("Erro", msg, 'lock'); 
+                showModal("Erro", msg, 'lock');
             }
         };
         window.handleLogout = () => { signOut(auth); };
@@ -120,32 +123,126 @@
         };
 
         // Resposta do pulse rápido (morning/evening)
+        window.closePulseSheet = () => {
+            document.getElementById('daily-pulse-sheet')?.classList.replace('translate-y-0', 'translate-y-full');
+        };
+
         window.answerDailyPulse = async (impact) => {
-            const today = new Date().toLocaleDateString('pt-PT').replace(/\//g, '-');
+            const today = getDateKey();
             const userRef = doc(db, "users", state.user.uid);
-            const updates = { lastDailyCheck: today, pulseTimerActive: false, pulseTimerEnd: null };
-            
-            if(impact) {
+            const updates = { pulseTimerActive: false, pulseTimerEnd: null };
+            const currentBlock = getTimeBlock();
+
+            // Update Daily Log
+            const timestamp = Date.now();
+            updates[`dailyLogs.${today}.${currentBlock}`] = { timestamp: timestamp, value: impact ? impact.value : 0 };
+            updates['lastDailyCheck'] = today;
+
+            // Streak Logic
+            if (impact) {
+                const lastLog = state.userData?.streak?.lastLogDate;
+                const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+                const yesterdayStr = `${yesterday.getDate().toString().padStart(2, '0')}-${(yesterday.getMonth() + 1).toString().padStart(2, '0')}-${yesterday.getFullYear()}`;
+
+                let newStreak = state.userData?.streak?.current || 0;
+
+                // Se ainda não logou hoje (para streak)
+                if (lastLog !== today) {
+                    // Se o último login foi ontem OU se não existe streak (primeiro uso)
+                    if (lastLog === yesterdayStr) {
+                        newStreak += 1; // Continua a streak
+                    } else if (!state.userData?.streak || lastLog !== today) {
+                        newStreak = 1; // Reset ou Início
+                    }
+                    updates['streak'] = { current: newStreak, max: Math.max(newStreak, state.userData?.streak?.max || 0), lastLogDate: today };
+                }
+
                 const currentScore = state.userData.pillarScores[impact.category] || 0;
-                updates[`pillarScores.${impact.category}`] = Math.max(0, Math.min(100, currentScore + impact.value));
-                if(state.userData?.activeQuest?.pillar === impact.category) {
+
+                // Diminishing Returns Logic (Curve de Dificuldade)
+                // Se score < 70: Ganho Acelerado (3 pontos)
+                // Se score >= 70: Ganho 'Grind' (1 ponto)
+                const gain = currentScore < 70 ? 3 : 1;
+
+                updates[`pillarScores.${impact.category}`] = Math.max(0, Math.min(100, currentScore + gain));
+                if (state.userData?.activeQuest?.pillar === impact.category) {
                     updates['activeQuest.progress'] = increment(1);
                 }
             }
-            
+
+            // OPTIMISTIC UPDATE: Update local state immediately to close UI
+            if (state.userData) {
+                state.userData.pulseTimerActive = false;
+                state.userData.pulseTimerEnd = null;
+                state.userData.lastDailyCheck = today;
+                if (!state.userData.dailyLogs) state.userData.dailyLogs = {};
+                if (!state.userData.dailyLogs[today]) state.userData.dailyLogs[today] = {};
+                state.userData.dailyLogs[today][currentBlock] = { timestamp: timestamp, value: impact ? impact.value : 0 };
+                // Also update streak locally to prevent flicker
+                if (updates['streak']) state.userData.streak = updates['streak'];
+            }
+
+            // Close sheet immediately for better UX
+            closePulseSheet();
+            render(); // Re-render to remove the element from DOM
+
+            console.log("Saving pulse updates:", updates);
             await updateDoc(userRef, updates);
-            document.getElementById('daily-pulse-sheet')?.classList.replace('translate-y-0', 'translate-y-full');
-            showToast("Pulse Concluído", "auto_awesome");
+            showToast(impact ? "Ofensiva Registrada!" : "Pular por hoje", impact ? "local_fire_department" : "skip_next");
         };
 
         window.startPulseTimer = async () => {
-            const duration = 60 * 60 * 1000;
-            const endTime = Date.now() + duration;
-            const today = new Date().toLocaleDateString('pt-PT').replace(/\//g, '-');
-            await updateDoc(doc(db, "users", state.user.uid), { pulseTimerActive: true, pulseTimerEnd: endTime, lastDailyCheck: today });
-            document.getElementById('daily-pulse-sheet')?.classList.replace('translate-y-0', 'translate-y-full');
-            showToast("Timer Iniciado", "timer");
+            const endTime = Date.now() + (60 * 60 * 1000);
+            const todayKey = getDateKey();
+            await updateDoc(doc(db, "users", state.user.uid), { pulseTimerActive: true, pulseTimerEnd: endTime, lastDailyCheck: todayKey });
+            navigate('dashboard');
         };
+
+        window.handleChoice = (type) => {
+            state.activeQuestions = type === 'full' ? state.questionsFull : state.questionsQuick;
+            state.activeQuestionIndex = 0;
+            state.answers = {};
+            navigate('assessment');
+        };
+
+        window.handleAnswer = async (val) => {
+            const idx = state.activeQuestionIndex || 0;
+            const questions = state.activeQuestions?.length ? state.activeQuestions : state.questionsQuick;
+            const q = questions[idx];
+            state.answers[q.category] = (state.answers[q.category] || 0) + (val ? q.weight : 0);
+
+            if (idx + 1 < questions.length) {
+                state.activeQuestionIndex = idx + 1;
+                render();
+            } else {
+                // Finalizar Avaliação
+                const p = state.answers;
+                const finalPillars = {
+                    health: Math.min(100, p.health || 0),
+                    focus: Math.min(100, p.focus || 0),
+                    finance: Math.min(100, p.finance || 0),
+                    social: Math.min(100, p.social || 0)
+                };
+
+                const finalGlobal = calculateGlobalScore(finalPillars);
+
+                const historyEntry = {
+                    date: new Date().toLocaleDateString('pt-PT'),
+                    score: finalGlobal,
+                    pillars: finalPillars
+                };
+
+                await updateDoc(doc(db, "users", state.user.uid), {
+                    pillarScores: finalPillars,
+                    history: arrayUnion(historyEntry),
+                    lastAssessment: Date.now()
+                });
+
+                state.activeQuestionIndex = 0;
+                navigate('dashboard');
+            }
+        };
+
 
         // Micro-desafios semanais
         window.startQuest = async (pillar) => {
@@ -163,13 +260,21 @@
             showModal("Quest Iniciada", `Durante 7 dias, o pilar ${translateCategory(pillar)} terá peso dobrado no seu Score Global.`, "rocket_launch");
         };
 
+        window.handleRecalibrate = () => {
+            showModal("Recalibração", "Iniciando análise completa. Seu histórico será preservado e seu score atualizado.", "tune");
+            setTimeout(() => {
+                closeModal();
+                handleChoice('full');
+            }, 1500);
+        };
+
         // Perda de pontos por inatividade
         const handleScoreDecay = async (lastLogin) => {
             if (!lastLogin) return;
             const now = Date.now();
             const diff = now - lastLogin;
             const missedDays = Math.floor(diff / (24 * 60 * 60 * 1000));
-            
+
             if (missedDays >= 1) {
                 const penalty = missedDays * 2;
                 const p = state.userData.pillarScores;
@@ -180,9 +285,9 @@
                     social: Math.max(0, p.social - penalty)
                 };
 
-                await updateDoc(doc(db, "users", state.user.uid), { 
+                await updateDoc(doc(db, "users", state.user.uid), {
                     pillarScores: newPillars,
-                    lastLoginTimestamp: now 
+                    lastLoginTimestamp: now
                 });
 
                 showModal("Erosão de Hábito", `Você ficou ${missedDays} dia(s) longe. Seus pilares perderam ${penalty} pontos por falta de manutenção.`, "trending_down");
@@ -210,16 +315,22 @@
                         state.userData = data;
                         checkTrialStatus();
                         applyTheme(state.userData.accentColor || 'teal-brand');
+
+                        // Apply Saved Theme
+                        state.theme = data.theme || 'light';
+                        if (state.theme === 'dark') document.documentElement.classList.add('dark');
+                        else document.documentElement.classList.remove('dark');
+
                         if (firstTimeLoad) handleScoreDecay(data.lastLoginTimestamp);
                         state.burnout = detectBurnoutRisk(data.pillarScores);
-                        if(data.activeQuest && data.activeQuest.progress >= data.activeQuest.target) completeQuest();
+                        if (data.activeQuest && data.activeQuest.progress >= data.activeQuest.target) completeQuest();
                         if (state.view === 'dashboard') checkDailyPulseTrigger();
                     } else {
                         const initial = { pillarScores: { health: 0, focus: 0, finance: 0, social: 0 }, history: [], isPro: false, journalNote: "", lastAssessment: null, photoBase64: null, createdAt: Date.now(), lastDailyCheck: "", dailyMoods: {}, accentColor: 'teal-brand', pulseTimerActive: false, pulseTimerEnd: null, lastLoginTimestamp: Date.now(), activeQuest: null, badges: [] };
                         setDoc(doc(db, "users", user.uid), initial);
                         state.userData = initial;
                     }
-                    if (state.view === 'loading' || state.view === 'login') navigate(state.userData.history.length > 0 ? 'dashboard' : 'assessment'); else render();
+                    if (state.view === 'loading' || state.view === 'login') navigate(state.userData.history.length > 0 ? 'dashboard' : 'choice'); else render();
                 });
             } else { state.user = null; navigate('login'); }
         });
@@ -238,13 +349,19 @@
             if (state.userData?.lastDailyCheck !== today) {
                 setTimeout(() => {
                     const sheet = document.getElementById('daily-pulse-sheet');
-                    if(sheet) sheet.classList.replace('translate-y-full', 'translate-y-0');
+                    if (sheet) sheet.classList.replace('translate-y-full', 'translate-y-0');
                 }, 1200);
             }
         };
 
         const applyTheme = (color) => {
-            const rgbs = { 'teal-brand': '78 168 177', 'royal-purple': '139 92 246', 'electric-blue': '59 130 246', 'sunset-orange': '249 115 22' };
+            const rgbs = {
+                'teal-brand': '78 168 177',
+                'indigo-500': '99 102 241',
+                'rose-500': '244 63 94',
+                'amber-500': '245 158 11',
+                'violet-500': '139 92 246'
+            };
             document.documentElement.style.setProperty('--brand-rgb', rgbs[color] || '78 168 177');
         };
 
@@ -272,11 +389,11 @@
             } else render();
         };
 
-        window.navigate = (view) => { 
+        window.navigate = (view) => {
             if (view === 'assessment' && state.userData?.lastAssessment) {
                 if (Date.now() - state.userData.lastAssessment < 6 * 24 * 60 * 60 * 1000) return showModal("Bloqueado", "As medições semanais impedem a obsessão pelos números.", "timer");
             }
-            state.view = view; render(); window.scrollTo(0, 0); 
+            state.view = view; render(); window.scrollTo(0, 0);
         };
 
         window.toggleMenu = () => {
@@ -285,7 +402,19 @@
             if (state.isMenuOpen) { o.classList.remove('hidden'); setTimeout(() => { o.classList.replace('opacity-0', 'opacity-100'); s.classList.replace('-translate-x-full', 'translate-x-0'); }, 10); }
             else { o.classList.replace('opacity-100', 'opacity-0'); s.classList.replace('translate-x-0', '-translate-x-full'); setTimeout(() => o.classList.add('hidden'), 300); }
         };
-        window.toggleTheme = () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; document.documentElement.classList.toggle('dark'); render(); };
+        window.toggleTheme = async () => {
+            if (!state.userData?.isPro) {
+                showModal("Recurso Pro", "O Modo Escuro é exclusivo para assinantes LifeScore Pro.", "workspace_premium");
+                return navigate('profile');
+            }
+            const newTheme = state.theme === 'light' ? 'dark' : 'light';
+            state.theme = newTheme;
+            if (newTheme === 'dark') document.documentElement.classList.add('dark');
+            else document.documentElement.classList.remove('dark');
+
+            await updateDoc(doc(db, "users", state.user.uid), { theme: newTheme });
+            render();
+        };
 
         // Compartilhamento Nativo com a Web Share API - Mais chamativo
         window.handleNativeShare = async () => {
@@ -313,6 +442,35 @@
                 console.log('Share cancelado ou erro.');
             }
         };
+
+        window.exportDataAsCSV = () => {
+            if (!state.userData?.isPro) return navigate('profile');
+            const history = state.userData?.history || [];
+            if (!history.length) return showToast("Sem dados para exportar", "warning");
+
+            const headers = ["Data", "Score Global", "Saúde", "Foco", "Finanças", "Social"];
+            const rows = history.map(h => [
+                h.date,
+                h.score,
+                h.pillars.health,
+                h.pillars.focus,
+                h.pillars.finance,
+                h.pillars.social
+            ]);
+
+            let csvContent = "data:text/csv;charset=utf-8,"
+                + headers.join(",") + "\n"
+                + rows.map(e => e.join(",")).join("\n");
+
+            const encodedUri = encodeURI(csvContent);
+            const link = document.createElement("a");
+            link.setAttribute("href", encodedUri);
+            link.setAttribute("download", `lifescore_backup_${getDateKey()}.csv`);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            showToast("Download iniciado!", "download");
+        };
     </script>
 
     <script id="tailwind-config">
@@ -320,12 +478,12 @@
             darkMode: "class",
             theme: {
                 extend: {
-                    colors: { 
-                        "primary": "#2e616b", 
-                        "teal-brand": "rgb(var(--brand-rgb) / <alpha-value>)", 
-                        "background-dark": "#0a0a0a", 
-                        "charcoal": "#1A1A1A", 
-                        "bg-off-white": "#F9F9F9" 
+                    colors: {
+                        "primary": "#2e616b",
+                        "teal-brand": "rgb(var(--brand-rgb) / <alpha-value>)",
+                        "background-dark": "#0a0a0a",
+                        "charcoal": "#1A1A1A",
+                        "bg-off-white": "#F9F9F9"
                     },
                     fontFamily: { "display": ["Manrope", "sans-serif"] }
                 },
@@ -381,92 +539,311 @@
         .share-brand-pill { @apply px-5 py-2.5 rounded-full bg-charcoal text-white text-[10px] font-black uppercase tracking-[0.25em] inline-block mb-4 shadow-lg shadow-black/10; }
     </style>
 </head>
+
 <body class="mood-bg-high ${state.burnout ? 'burnout-pulse' : ''}">
 
-    <div id="app-container" class="max-w-[430px] mx-auto min-h-screen relative bg-white dark:bg-background-dark shadow-2xl transition-all duration-500 overflow-x-hidden">
-        
+    <div id="app-container"
+        class="max-w-[430px] mx-auto min-h-screen relative bg-white dark:bg-background-dark shadow-2xl transition-all duration-500 overflow-x-hidden">
+
         <!-- Toast de Feedback Rápido -->
-        <div id="global-toast" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[150] hidden translate-y-20 transition-transform duration-300">
-            <div class="glass-projection px-6 py-3 rounded-full toast-shadow flex items-center gap-3 border border-white/40 dark:border-white/10">
+        <div id="global-toast"
+            class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[150] hidden translate-y-20 transition-transform duration-300">
+            <div
+                class="glass-projection px-6 py-3 rounded-full toast-shadow flex items-center gap-3 border border-white/40 dark:border-white/10">
                 <span id="toast-icon" class="material-symbols-outlined text-teal-brand text-xl">check_circle</span>
                 <span id="toast-message" class="text-xs font-bold uppercase tracking-wider">Ação concluída</span>
             </div>
         </div>
 
         <!-- Overlay do Sidebar (Faltava este elemento causando erro no classList) -->
-        <div id="sidebar-overlay" onclick="toggleMenu()" class="fixed inset-0 bg-black/20 backdrop-blur-sm z-[65] hidden opacity-0 transition-opacity duration-300"></div>
-
-        <div id="modal-overlay" onclick="closeModal()" class="fixed inset-0 bg-black/60 backdrop-blur-md z-[100] hidden opacity-0 transition-opacity duration-300"></div>
-        <div id="global-modal" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] bg-white dark:bg-[#111] rounded-[32px] p-8 z-[110] hidden opacity-0 scale-90 transition-all border dark:border-gray-800 text-center shadow-2xl">
-            <div class="size-16 rounded-full bg-teal-brand/10 mx-auto flex items-center justify-center mb-6"><span id="modal-icon" class="material-symbols-outlined text-teal-brand text-3xl">info</span></div>
-            <h3 id="modal-title" class="text-xl font-black text-charcoal dark:text-white mb-2 tracking-tight">LifeScore</h3>
-            <p id="modal-message" class="text-gray-400 text-sm leading-relaxed mb-8 px-2">Atualização de sistema.</p>
-            <button onclick="closeModal()" class="w-full bg-charcoal dark:bg-teal-brand text-white py-4 rounded-2xl font-bold uppercase text-[10px] tracking-widest outline-none">Entendido</button>
+        <div id="sidebar-overlay" onclick="toggleMenu()"
+            class="fixed inset-0 bg-black/20 backdrop-blur-sm z-[65] hidden opacity-0 transition-opacity duration-300">
         </div>
 
-        <div id="daily-pulse-sheet" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white dark:bg-[#111] rounded-t-[40px] p-10 z-[90] translate-y-full transition-transform duration-700 border-t dark:border-gray-800 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.3)]">
+        <div id="modal-overlay" onclick="closeModal()"
+            class="fixed inset-0 bg-black/60 backdrop-blur-md z-[100] hidden opacity-0 transition-opacity duration-300">
+        </div>
+        <div id="global-modal"
+            class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] bg-white dark:bg-[#111] rounded-[32px] p-8 z-[110] hidden opacity-0 scale-90 transition-all border dark:border-gray-800 text-center shadow-2xl">
+            <div class="size-16 rounded-full bg-teal-brand/10 mx-auto flex items-center justify-center mb-6"><span
+                    id="modal-icon" class="material-symbols-outlined text-teal-brand text-3xl">info</span></div>
+            <h3 id="modal-title" class="text-xl font-black text-charcoal dark:text-white mb-2 tracking-tight">LifeScore
+            </h3>
+            <p id="modal-message" class="text-gray-400 text-sm leading-relaxed mb-8 px-2">Atualização de sistema.</p>
+            <button onclick="closeModal()"
+                class="w-full bg-charcoal dark:bg-teal-brand text-white py-4 rounded-2xl font-bold uppercase text-[10px] tracking-widest outline-none">Entendido</button>
+        </div>
+
+        <div id="daily-pulse-sheet"
+            class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white dark:bg-[#111] rounded-t-[40px] p-10 z-[90] translate-y-full transition-transform duration-700 border-t dark:border-gray-800 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.3)]">
             <div class="w-12 h-1.5 bg-gray-200 dark:bg-gray-800 rounded-full mx-auto mb-8"></div>
             <div id="pulse-content" class="text-center"></div>
         </div>
 
-        <div id="upsell-sheet" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white dark:bg-[#111] rounded-t-[40px] p-10 z-[80] translate-y-full transition-transform duration-500 border-t dark:border-gray-800 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.3)]">
+        <div id="upsell-sheet"
+            class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white dark:bg-[#111] rounded-t-[40px] p-10 z-[80] translate-y-full transition-transform duration-500 border-t dark:border-gray-800 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.3)]">
             <div class="w-12 h-1.5 bg-gray-200 dark:bg-gray-800 rounded-full mx-auto mb-8"></div>
             <div class="text-center">
-                <div class="size-20 bg-teal-brand/10 mx-auto rounded-full flex items-center justify-center mb-6 animate-pulse"><span class="material-symbols-outlined text-teal-brand text-4xl">workspace_premium</span></div>
+                <div
+                    class="size-20 bg-teal-brand/10 mx-auto rounded-full flex items-center justify-center mb-6 animate-pulse">
+                    <span class="material-symbols-outlined text-teal-brand text-4xl">workspace_premium</span>
+                </div>
                 <h2 class="text-2xl font-black mb-2">Upgrade Pro Necessário.</h2>
-                <p class="text-gray-400 text-sm mb-10">Sua jornada trial acabou. Assine o Pro para manter o acesso total ao LifeScore.</p>
-                <button onclick="handleTogglePro()" class="w-full bg-teal-brand text-white py-5 rounded-3xl font-bold text-lg active:scale-95 shadow-xl shadow-teal-brand/20 outline-none">Assinar LifeScore Pro</button>
+                <p class="text-gray-400 text-sm mb-10">Sua jornada trial acabou. Assine o Pro para manter o acesso total
+                    ao LifeScore.</p>
+                <button onclick="handleTogglePro()"
+                    class="w-full bg-teal-brand text-white py-5 rounded-3xl font-bold text-lg active:scale-95 shadow-xl shadow-teal-brand/20 outline-none">Assinar
+                    LifeScore Pro</button>
             </div>
         </div>
 
-        <aside id="sidebar" class="fixed top-0 left-0 h-full w-[280px] bg-white dark:bg-[#111] z-[70] sidebar-transition -translate-x-full shadow-2xl p-8 flex flex-col border-r dark:border-gray-800">
-            <div class="flex justify-between items-center mb-12"><span class="text-xs font-black uppercase tracking-widest text-teal-brand">LifeScore</span><button onclick="toggleMenu()" class="material-symbols-outlined text-gray-400 outline-none">close</button></div>
+        <aside id="sidebar"
+            class="fixed top-0 left-0 h-full w-[280px] bg-white dark:bg-[#111] z-[70] sidebar-transition -translate-x-full shadow-2xl p-8 flex flex-col border-r dark:border-gray-800">
+            <div class="flex justify-between items-center mb-12"><span
+                    class="text-xs font-black uppercase tracking-widest text-teal-brand">LifeScore</span><button
+                    onclick="toggleMenu()" class="material-symbols-outlined text-gray-400 outline-none">close</button>
+            </div>
             <nav class="flex-1 space-y-6">
-                <button onclick="navigate('dashboard'); toggleMenu();" class="flex items-center gap-4 w-full group outline-none"><span class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">home</span><span class="font-bold text-sm uppercase tracking-widest">Home</span></button>
-                <button onclick="navigate('history'); toggleMenu();" class="flex items-center gap-4 w-full group outline-none"><span class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">monitoring</span><span class="font-bold text-sm uppercase tracking-widest">Insights</span></button>
-                <button onclick="navigate('journal'); toggleMenu();" class="flex items-center gap-4 w-full group outline-none"><span class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">history_edu</span><span class="font-bold text-sm uppercase tracking-widest">Notas</span></button>
-                <button onclick="toggleTheme();" class="flex items-center gap-4 w-full group outline-none"><span class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">contrast</span><span class="font-bold text-sm uppercase tracking-widest">Mudar Tema</span></button>
-                <button onclick="handleLogout();" class="flex items-center gap-4 w-full group pt-10 text-red-500 outline-none"><span class="material-symbols-outlined">logout</span><span class="font-bold text-sm uppercase tracking-widest">Sair</span></button>
+                <button onclick="navigate('dashboard'); toggleMenu();"
+                    class="flex items-center gap-4 w-full group outline-none"><span
+                        class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">home</span><span
+                        class="font-bold text-sm uppercase tracking-widest">Home</span></button>
+                <button onclick="navigate('history'); toggleMenu();"
+                    class="flex items-center gap-4 w-full group outline-none"><span
+                        class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">monitoring</span><span
+                        class="font-bold text-sm uppercase tracking-widest">Insights</span></button>
+                <button onclick="navigate('journal'); toggleMenu();"
+                    class="flex items-center gap-4 w-full group outline-none"><span
+                        class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">history_edu</span><span
+                        class="font-bold text-sm uppercase tracking-widest">Notas</span></button>
+                <button onclick="toggleTheme();" class="flex items-center gap-4 w-full group outline-none"><span
+                        class="material-symbols-outlined text-gray-400 group-hover:text-teal-brand">contrast</span><span
+                        class="font-bold text-sm uppercase tracking-widest">Mudar Tema</span></button>
+                <button onclick="handleLogout();"
+                    class="flex items-center gap-4 w-full group pt-10 text-red-500 outline-none"><span
+                        class="material-symbols-outlined">logout</span><span
+                        class="font-bold text-sm uppercase tracking-widest">Sair</span></button>
             </nav>
         </aside>
 
         <div id="content" class="min-h-screen pb-32"></div>
 
-        <div id="bottom-nav-container" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] px-6 pb-8 pt-4 pointer-events-none z-50 hidden">
-            <div class="pointer-events-auto h-16 bg-white/90 dark:bg-[#141414]/90 backdrop-blur-xl border border-gray-100 dark:border-gray-800 rounded-full flex items-center justify-around px-2 shadow-2xl">
-                <button onclick="navigate('dashboard')" id="nav-home" class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span class="material-symbols-outlined">grid_view</span><span class="text-[8px] font-extrabold uppercase tracking-widest">Início</span></button>
-                <button onclick="navigate('history')" id="nav-insights" class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span class="material-symbols-outlined">insights</span><span class="text-[8px] font-extrabold uppercase tracking-widest">Insights</span></button>
-                <button onclick="navigate('journal')" id="nav-journal" class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span class="material-symbols-outlined">edit_note</span><span class="text-[8px] font-extrabold uppercase tracking-widest">Notas</span></button>
-                <button onclick="navigate('profile')" id="nav-profile" class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span class="material-symbols-outlined">account_circle</span><span class="text-[8px] font-extrabold uppercase tracking-widest text-charcoal dark:text-white">Perfil</span></button>
+        <div id="bottom-nav-container"
+            class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] px-6 pb-8 pt-4 pointer-events-none z-50 hidden">
+            <div
+                class="pointer-events-auto h-16 bg-white/90 dark:bg-[#141414]/90 backdrop-blur-xl border border-gray-100 dark:border-gray-800 rounded-full flex items-center justify-around px-2 shadow-2xl">
+                <button onclick="navigate('dashboard')" id="nav-home"
+                    class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span
+                        class="material-symbols-outlined">grid_view</span><span
+                        class="text-[8px] font-extrabold uppercase tracking-widest">Início</span></button>
+                <button onclick="navigate('history')" id="nav-insights"
+                    class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span
+                        class="material-symbols-outlined">insights</span><span
+                        class="text-[8px] font-extrabold uppercase tracking-widest">Insights</span></button>
+                <button onclick="navigate('journal')" id="nav-journal"
+                    class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span
+                        class="material-symbols-outlined">edit_note</span><span
+                        class="text-[8px] font-extrabold uppercase tracking-widest">Notas</span></button>
+                <button onclick="navigate('profile')" id="nav-profile"
+                    class="flex flex-col items-center justify-center text-gray-400 gap-0.5 px-4 outline-none"><span
+                        class="material-symbols-outlined">account_circle</span><span
+                        class="text-[8px] font-extrabold uppercase tracking-widest text-charcoal dark:text-white">Perfil</span></button>
             </div>
         </div>
     </div>
 
     <script>
-        const state = { view: 'loading', user: null, userData: null, authMode: 'login', answers: {}, trialExpired: false, burnout: null, questions: [
-            { category: 'finance', text: 'Sobrou dinheiro no fim do mês?', weight: 33 },
-            { category: 'finance', text: 'Sabe exatamente quanto gastou?', weight: 33 },
-            { category: 'finance', text: 'Reserva de emergência intocada?', weight: 34 },
-            { category: 'health', text: 'Dormiu 7h+ na maioria dos dias?', weight: 33 },
-            { category: 'health', text: 'Se exercitou 3x+ essa semana?', weight: 33 },
-            { category: 'health', text: 'Evitou ultraprocessados?', weight: 34 },
-            { category: 'focus', text: 'Terminou suas tarefas cruciais?', weight: 33 },
-            { category: 'focus', text: 'Menos de 1h de redes sociais/dia?', weight: 33 },
-            { category: 'focus', text: 'Teve blocos de Deep Work?', weight: 34 },
-            { category: 'social', text: 'Conversa profunda com família/amigos?', weight: 50 },
-            { category: 'social', text: 'Saiu para socializar presencialmente?', weight: 50 }
-        ]};
+        const getDateKey = () => {
+            const d = new Date();
+            return `${d.getDate().toString().padStart(2, '0')}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getFullYear()}`;
+        };
 
-        const morningPulses = [
-            { q: "Já hidratou seu corpo hoje (500ml)?", cat: 'health', icon: 'water_drop' },
-            { q: "Sua lista de metas do dia está pronta?", cat: 'focus', icon: 'list_alt' },
-            { q: "Consegue manter 15min de foco agora?", cat: 'focus', icon: 'timer' }
-        ];
-        const eveningPulses = [
-            { q: "Aprendeu algo novo hoje?", cat: 'focus', icon: 'menu_book' },
-            { q: "Registrou seus ganhos/gastos de hoje?", cat: 'finance', icon: 'receipt_long' },
-            { q: "Teve contato real com alguém hoje?", cat: 'social', icon: 'group' }
-        ];
+        const state = {
+            view: 'loading', user: null, userData: null, authMode: 'login', answers: {}, trialExpired: false, burnout: null,
+            activeQuestions: [], // Será preenchido na escolha
+            questionsQuick: [
+                { category: 'finance', text: 'Sobrou dinheiro no fim do mês?', weight: 23 },
+                { category: 'finance', text: 'Sabe exatamente quanto gastou?', weight: 23 },
+                { category: 'finance', text: 'Reserva de emergência intocada?', weight: 24 },
+                { category: 'health', text: 'Dormiu 7h+ na maioria dos dias?', weight: 23 },
+                { category: 'health', text: 'Se exercitou 3x+ essa semana?', weight: 23 },
+                { category: 'health', text: 'Evitou ultraprocessados?', weight: 24 },
+                { category: 'focus', text: 'Terminou suas tarefas cruciais?', weight: 23 },
+                { category: 'focus', text: 'Menos de 1h de redes sociais/dia?', weight: 23 },
+                { category: 'focus', text: 'Teve blocos de Deep Work?', weight: 24 },
+                { category: 'social', text: 'Conversa profunda com família/amigos?', weight: 35 },
+                { category: 'social', text: 'Saiu para socializar presencialmente?', weight: 35 }
+            ],
+            questionsFull: [
+                // FINANCE (6) - Max 70 pts
+                { category: 'finance', text: 'Você tem controle total sobre suas dívidas?', weight: 12 },
+                { category: 'finance', text: 'Possui investimentos que superam a inflação?', weight: 12 },
+                { category: 'finance', text: 'Reserva de emergência cobre 6 meses?', weight: 12 },
+                { category: 'finance', text: 'Evitou compras por impulso este mês?', weight: 11 },
+                { category: 'finance', text: 'Tem múltiplas fontes de renda?', weight: 11 },
+                { category: 'finance', text: 'Sabe exatamente seu patrimônio líquido?', weight: 12 },
+
+                // HEALTH (6) - Max 70 pts
+                { category: 'health', text: 'Acorda sentindo-se descansado(a)?', weight: 12 },
+                { category: 'health', text: 'Pratica exercícios de força (musculação)?', weight: 12 },
+                { category: 'health', text: 'Sua digestão funciona perfeitamente?', weight: 12 },
+                { category: 'health', text: 'Bebe 35ml de água por kg de peso?', weight: 11 },
+                { category: 'health', text: 'Teve contato com a natureza hoje?', weight: 11 },
+                { category: 'health', text: 'Evita telas 1h antes de dormir?', weight: 12 },
+
+                // FOCUS (6) - Max 70 pts
+                { category: 'focus', text: 'Você define seu dia na noite anterior?', weight: 12 },
+                { category: 'focus', text: 'Consegue ler 20 págs sem se distrair?', weight: 12 },
+                { category: 'focus', text: 'Seu tempo de tela é produtivo?', weight: 12 },
+                { category: 'focus', text: 'Tem um grande objetivo claro para o ano?', weight: 11 },
+                { category: 'focus', text: 'Sabe dizer "não" para distrações?', weight: 11 },
+                { category: 'focus', text: 'Mantém seu ambiente de trabalho limpo?', weight: 12 },
+
+                // SOCIAL (6) - Max 70 pts
+                { category: 'social', text: 'Você se sente ouvido(a) por quem ama?', weight: 12 },
+                { category: 'social', text: 'Tem amigos que te puxam para cima?', weight: 12 },
+                { category: 'social', text: 'Resolveu conflitos recentes com maturidade?', weight: 12 },
+                { category: 'social', text: 'Dedicou tempo de qualidade sem celular?', weight: 11 },
+                { category: 'social', text: 'Participa de alguma comunidade presencial?', weight: 11 },
+                { category: 'social', text: 'Sabe pedir ajuda quando precisa?', weight: 12 }
+            ]
+        };
+
+        const renderProLock = (title) => `
+            <div class="absolute inset-0 z-20 backdrop-blur-md bg-white/30 dark:bg-black/40 flex flex-col items-center justify-center text-center p-6 rounded-[32px]">
+                <div class="size-12 bg-charcoal text-white rounded-2xl flex items-center justify-center mb-4 shadow-xl">
+                    <span class="material-symbols-outlined text-2xl">lock</span>
+                </div>
+                <h3 class="text-lg font-black text-charcoal dark:text-white leading-tight mb-2">${title}</h3>
+                <p class="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-6">Recurso Exclusivo Pro</p>
+                <button onclick="navigate('profile')" class="bg-teal-brand text-white px-8 py-3 rounded-full font-bold uppercase text-[10px] tracking-widest shadow-lg shadow-teal-brand/30 active:scale-95 transition-all">Desbloquear Agora</button>
+            </div>`;
+
+        const renderRadarChart = (pillars) => {
+            const categories = ['health', 'focus', 'finance', 'social'];
+            const size = 220, center = size / 2, radius = 70;
+
+            const points = categories.map((cat, i) => {
+                const angle = (Math.PI / 2) * i - Math.PI / 2;
+                const value = (pillars[cat] || 0) / 100;
+                const r = value * radius;
+                return [center + r * Math.cos(angle), center + r * Math.sin(angle)];
+            }).map(p => p.join(',')).join(' ');
+
+            const grid = [0.25, 0.5, 0.75, 1].map(scale => {
+                return categories.map((_, i) => {
+                    const angle = (Math.PI / 2) * i - Math.PI / 2;
+                    const r = radius * scale;
+                    return [center + r * Math.cos(angle), center + r * Math.sin(angle)].join(',');
+                }).join(' ');
+            }).map(d => `<polygon points="${d}" fill="none" class="stroke-gray-100 dark:stroke-white/5" stroke-width="1"/>`).join('');
+
+            return `
+                <div class="relative flex flex-col items-center py-4">
+                    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+                        ${grid}
+                        <polygon points="${points}" class="fill-teal-brand/20 stroke-teal-brand" stroke-width="2"/>
+                        <circle cx="${center}" cy="${center}" r="2" class="fill-teal-brand"/>
+                        <text x="${center}" y="20" text-anchor="middle" class="text-[9px] fill-gray-400 font-bold uppercase">Saúde</text>
+                        <text x="${size - 20}" y="${center + 4}" text-anchor="end" class="text-[9px] fill-gray-400 font-bold uppercase">Foco</text>
+                        <text x="${center}" y="${size - 15}" text-anchor="middle" class="text-[9px] fill-gray-400 font-bold uppercase">Finanças</text>
+                        <text x="20" y="${center + 4}" text-anchor="start" class="text-[9px] fill-gray-400 font-bold uppercase">Social</text>
+                    </svg>
+                </div>`;
+        };
+
+        const renderMoodCorrelation = (history, moods) => {
+            const data = history.slice(-7);
+            if (data.length < 2) return '<div class="p-6 text-center text-gray-400 text-[10px] font-bold uppercase tracking-widest">Dados insuficientes para correlação</div>';
+
+            const w = 300, h = 150, pad = 24;
+            // Align dates from history with mood data
+            const cleanData = data.map(d => {
+                // Formatting date DD/MM
+                const dateParts = d.date.split('/'); // Assuming 'DD/MM/YYYY' or 'DD-MM-YYYY'
+                const key = d.date.replace(/\//g, '-');
+                return {
+                    label: dateParts.slice(0, 2).join('/'),
+                    score: d.score,
+                    mood: (moods && moods[key]) || 0
+                };
+            });
+
+            const xStep = (w - pad * 2) / (cleanData.length - 1);
+
+            // Generate Score Line (0-100)
+            const linePoints = cleanData.map((d, i) => {
+                const x = pad + (i * xStep);
+                const y = h - pad - ((d.score / 100) * (h - pad * 2));
+                return `${x},${y}`;
+            }).join(' ');
+
+            // Generate Mood Bars (1-5 normalized to 20-100% of height for visual overlay)
+            const bars = cleanData.map((d, i) => {
+                if (d.mood === 0) return '';
+                const x = pad + (i * xStep);
+                const barH = (d.mood / 5) * (h - pad * 2);
+                const y = h - pad - barH;
+                return `<rect x="${x - 6}" y="${y}" width="12" height="${barH}" rx="4" class="fill-amber-400/30" />`;
+            }).join('');
+
+            return `
+                <div class="relative w-full aspect-[2/1] flex items-center justify-center p-4">
+                     <svg width="100%" height="100%" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" class="overflow-visible">
+                        <!-- Mood Bars -->
+                        ${bars}
+                        <!-- Score Line -->
+                        <polyline points="${linePoints}" fill="none" class="stroke-teal-brand" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                        <!-- Dots -->
+                         ${cleanData.map((d, i) => {
+                const x = pad + (i * xStep);
+                const y = h - pad - ((d.score / 100) * (h - pad * 2));
+                return `<circle cx="${x}" cy="${y}" r="3" class="fill-white stroke-teal-brand" stroke-width="2" />`;
+            }).join('')}
+                     </svg>
+                     <div class="absolute bottom-4 w-full flex justify-between px-6 text-[8px] text-gray-400 font-bold uppercase">
+                        ${cleanData.map(d => `<span>${d.label}</span>`).join('')}
+                     </div>
+                     <div class="absolute top-2 right-4 flex gap-3">
+                        <div class="flex items-center gap-1"><div class="size-2 rounded-full bg-teal-brand"></div><span class="text-[8px] font-bold text-gray-400 uppercase">Score</span></div>
+                        <div class="flex items-center gap-1"><div class="size-2 rounded-full bg-amber-400/50"></div><span class="text-[8px] font-bold text-gray-400 uppercase">Humor</span></div>
+                     </div>
+                </div>
+            `;
+        };
+
+        // Perguntas por Turno (Manhã: 00-12, Tarde: 12-18:00, Noite: 18-24)
+        const pulseQuestions = {
+            morning: [
+                { q: "Já planejou suas 3 prioridades hoje?", cat: 'focus', icon: 'list_alt' },
+                { q: "Bebeu água ao acordar?", cat: 'health', icon: 'water_drop' },
+                { q: "Fez algum exercício matinal?", cat: 'health', icon: 'fitness_center' }
+            ],
+            afternoon: [
+                { q: "Já teve um bloco de foco profundo?", cat: 'focus', icon: 'timer' },
+                { q: "Almoçou de forma saudável?", cat: 'health', icon: 'restaurant' },
+                { q: "Checou suas finanças hoje?", cat: 'finance', icon: 'attach_money' }
+            ],
+            night: [
+                { q: "Aprendeu algo novo hoje?", cat: 'focus', icon: 'menu_book' },
+                { q: "Conectou-se com alguém importante?", cat: 'social', icon: 'group' },
+                { q: "Gastou menos do que ganhou hoje?", cat: 'finance', icon: 'savings' }
+            ]
+        };
+
+        const getTimeBlock = () => {
+            const h = new Date().getHours();
+            if (h < 12) return 'morning';
+            if (h < 18) return 'afternoon';
+            return 'night';
+        };
+
+        const getCurrentQuestion = () => {
+            const block = getTimeBlock();
+            const dayIndex = new Date().getDay(); // 0-6
+            const questions = pulseQuestions[block];
+            return questions[dayIndex % questions.length];
+        };
 
         const views = {
             loading: () => `
@@ -492,39 +869,109 @@
                 <div class="flex flex-col min-h-screen px-10 justify-center fade-in bg-white dark:bg-background-dark">
                     <div class="mb-12 text-center"><h1 class="text-[44px] font-extrabold leading-none tracking-tighter">LifeScore</h1><p class="text-teal-brand text-[10px] uppercase tracking-[0.3em] font-bold mt-4">Nota Real da Vida</p></div>
                     <div class="space-y-4">
-                        ${state.authMode === 'signup' ? `<input type="text" id="auth-name" placeholder="Teu nome" class="w-full bg-gray-50 dark:bg-black/30 border-none rounded-2xl p-4 text-sm outline-none text-charcoal dark:text-white">` : ''}
+                        ${state.authMode === 'signup' ? `<input type="text" id="auth-name" placeholder="Seu nome" class="w-full bg-gray-50 dark:bg-black/30 border-none rounded-2xl p-4 text-sm outline-none text-charcoal dark:text-white">` : ''}
                         <input type="email" id="auth-email" placeholder="E-mail" class="w-full bg-gray-50 dark:bg-black/30 border-none rounded-2xl p-4 text-sm outline-none text-charcoal dark:text-white">
                         <input type="password" id="auth-pass" placeholder="Senha" class="w-full bg-gray-50 dark:bg-black/30 border-none rounded-2xl p-4 text-sm outline-none text-charcoal dark:text-white">
                         <button onclick="handleEmailAuth()" class="w-full bg-charcoal dark:bg-teal-brand text-white py-4 rounded-2xl font-bold active:scale-95 transition-all outline-none">${state.authMode === 'login' ? 'Entrar' : 'Cadastrar'}</button>
                         <button onclick="toggleAuthMode()" class="w-full text-[10px] text-gray-400 font-bold uppercase tracking-widest py-2 outline-none">${state.authMode === 'login' ? 'Criar conta' : 'Já tem conta'}</button>
                     </div>
                 </div>`,
+            choice: () => `
+                <div class="flex flex-col min-h-screen bg-white dark:bg-background-dark px-6 py-12 justify-center fade-in">
+                    <header class="mb-12 text-center">
+                         <h1 class="text-2xl font-black mb-2">Como deseja começar?</h1>
+                         <p class="text-gray-400 text-xs">A precisão do seu Score depende da profundidade da análise.</p>
+                    </header>
+                    <div class="flex flex-col gap-6">
+                        <button onclick="handleChoice('quick')" class="group relative bg-white dark:bg-[#1a1a1a] p-8 rounded-[32px] border-2 border-transparent hover:border-teal-brand text-left shadow-xl transition-all active:scale-95 outline-none">
+                            <div class="absolute top-6 right-6 size-8 rounded-full bg-teal-brand/10 text-teal-brand flex items-center justify-center"><span class="material-symbols-outlined text-sm">bolt</span></div>
+                            <h3 class="text-xl font-black mb-1">Rápido</h3>
+                            <p class="text-[10px] uppercase tracking-widest text-gray-400 mb-4 font-bold">~1 Minuto ⬢ Precisão 70%</p>
+                            <p class="text-xs text-gray-500 leading-relaxed">11 Perguntas essenciais para ter uma noção inicial dos seus pilares.</p>
+                        </button>
+                        <button onclick="handleChoice('full')" class="group relative bg-white dark:bg-[#1a1a1a] p-8 rounded-[32px] border-2 border-teal-brand/20 hover:border-teal-brand text-left shadow-xl transition-all active:scale-95 outline-none">
+                            <div class="absolute top-0 right-0 bg-teal-brand text-white text-[9px] font-black uppercase px-4 py-2 rounded-bl-2xl rounded-tr-2xl tracking-widest">Recomendado</div>
+                            <h3 class="text-xl font-black mb-1">Completo</h3>
+                            <p class="text-[10px] uppercase tracking-widest text-teal-brand mb-4 font-bold">~4 Minutos ⬢ Precisão 95%</p>
+                            <p class="text-xs text-gray-500 leading-relaxed">24 Perguntas profundas para uma análise holística detalhada da sua vida.</p>
+                        </button>
+                    </div>
+                </div>`,
+            assessment: () => {
+                const idx = state.activeQuestionIndex || 0;
+                // Fallback para quick se não houver activeQuestions definido
+                const questions = state.activeQuestions?.length ? state.activeQuestions : state.questionsQuick;
+                const q = questions[idx];
+                const progress = ((idx) / questions.length) * 100;
+
+                if (!q) return navigate('dashboard'); // Segurança
+
+                return `<div class="flex flex-col min-h-screen bg-white dark:bg-background-dark px-8 justify-between py-12 fade-in">
+                    <div class="w-full bg-gray-100 dark:bg-gray-800 h-1.5 rounded-full mb-8"><div class="h-full bg-teal-brand transition-all duration-500 rounded-full" style="width: ${progress}%"></div></div>
+                    <div class="flex-1 flex flex-col justify-center">
+                        <span class="text-teal-brand text-[10px] font-black uppercase tracking-[0.3em] mb-6">${translateCategory(q.category)}</span>
+                        <h2 class="text-2xl md:text-3xl font-extrabold leading-tight mb-12">${q.text}</h2>
+                        <div class="flex flex-col gap-4">
+                            <button onclick="handleAnswer(true)" class="w-full bg-teal-brand text-white py-5 rounded-2xl font-bold active:scale-95 shadow-xl shadow-teal-brand/20 outline-none">Sim</button>
+                            <button onclick="handleAnswer(false)" class="w-full bg-gray-50 dark:bg-gray-800 text-gray-400 py-5 rounded-2xl font-bold active:scale-95 outline-none">Não</button>
+                        </div>
+                    </div>
+                    <p class="text-center text-gray-300 text-[10px] font-bold uppercase tracking-widest mt-8">${idx + 1} de ${questions.length}</p>
+                </div>`;
+            },
             dashboard: () => {
                 const p = state.userData?.pillarScores || { health: 0, focus: 0, finance: 0, social: 0 }, sc = calculateGlobalScore(p);
                 const photo = state.userData?.photoBase64 || state.user?.photoURL || 'https://ui-avatars.com/api/?background=4EA8B1&color=fff&name=' + (state.user?.displayName || 'U');
                 const levelData = calculateLevel(state.userData?.history || [], sc);
-                const hour = new Date().getHours();
-                const isMorning = hour >= 5 && hour < 17;
-                
+                const currentBlock = getTimeBlock();
+                const dailyLogs = state.userData?.dailyLogs || {};
+                const todayKey = getDateKey();
+                const logEntry = dailyLogs[todayKey]?.[currentBlock];
+                const hasAnswered = !!logEntry;
+
+                // Robust Timestamp Check (se logEntry for objeto novo com timestamp)
+                // Opcional: Validar se o timestamp realmente bate com o range do bloco HOJE
+                // Mas como a chave já é por bloco, a existência já valida o bloco.
+
                 // Prioriza pergunta da quest se houver uma ativa
-                let pulsePool = isMorning ? morningPulses : eveningPulses;
-                if(state.userData?.activeQuest) {
+                let questions = pulseQuestions[currentBlock];
+                if (state.userData?.activeQuest) {
                     const questPillar = state.userData.activeQuest.pillar;
-                    const questQ = pulsePool.find(q => q.cat === questPillar);
-                    if(questQ) pulsePool = [questQ, ...pulsePool.filter(q => q.cat !== questPillar)];
+                    const questQ = questions.find(q => q.cat === questPillar);
+                    if (questQ) questions = [questQ, ...questions.filter(q => q.cat !== questPillar)];
                 }
-                const pulse = pulsePool[new Date().getDay() % pulsePool.length];
+                const pulse = questions[new Date().getDay() % questions.length];
+                const streak = state.userData?.streak?.current || 0;
+
+                // Zombie Timer Fix: Clear existing timeout
+                if (state.pulseTimeout) clearTimeout(state.pulseTimeout);
+
+                // Auto-Popup Trigger
+                state.pulseTimeout = setTimeout(() => {
+                    const sheet = document.getElementById('daily-pulse-sheet');
+                    // Re-check state strictly inside timeout
+                    const currentLogs = state.userData?.dailyLogs || {};
+                    const currentLogEntry = currentLogs[todayKey]?.[currentBlock];
+                    // Also check if user is navigating away or if sheet is already open
+                    if (sheet && !currentLogEntry && !state.userData?.pulseTimerActive && state.view === 'dashboard') {
+                        sheet.classList.replace('translate-y-full', 'translate-y-0');
+                    }
+                }, 1500); // Increased delay slightly for smoother feel
 
                 document.getElementById('pulse-content').innerHTML = `
                     <div class="size-20 bg-teal-brand/10 mx-auto rounded-full flex items-center justify-center mb-6"><span class="material-symbols-outlined text-teal-brand text-4xl">${pulse.icon}</span></div>
-                    <h2 class="text-2xl font-black mb-2">${isMorning ? 'Bom dia!' : 'Pulse Noturno'}</h2>
+                    <div class="flex items-center justify-center gap-2 mb-2">
+                        <span class="bg-orange-100 text-orange-600 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-1"><span class="material-symbols-outlined text-sm">local_fire_department</span> ${streak} Dias</span>
+                        <span class="bg-gray-100 text-gray-500 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest">${currentBlock === 'morning' ? 'Manhã' : (currentBlock === 'afternoon' ? 'Tarde' : 'Noite')}</span>
+                    </div>
+                    <h2 class="text-2xl font-black mb-2">Ofensiva Ativa?</h2>
                     <p class="text-gray-400 text-sm leading-relaxed mb-10">${pulse.q}</p>
                     <div class="flex flex-col gap-3">
-                        <button onclick="answerDailyPulse({category:'${pulse.cat}', value: 5})" class="w-full bg-teal-brand text-white py-5 rounded-3xl font-bold active:scale-95 shadow-xl shadow-teal-brand/20 outline-none">Sim, feito!</button>
+                        <button onclick="answerDailyPulse({category:'${pulse.cat}', value: 2})" class="w-full bg-teal-brand text-white py-5 rounded-3xl font-bold active:scale-95 shadow-xl shadow-teal-brand/20 outline-none">Sim, feito!</button>
                         <button onclick="startPulseTimer()" class="w-full bg-gray-50 dark:bg-gray-800 py-5 rounded-3xl font-bold active:scale-95 outline-none flex items-center justify-center gap-2">
                            <span class="material-symbols-outlined text-base">timer</span> Fazer agora (60 min)
                         </button>
-                        <button onclick="answerDailyPulse(null)" class="w-full text-gray-400 text-[10px] font-bold uppercase tracking-widest py-2">Ignorar hoje</button>
+                        <button onclick="closePulseSheet()" class="w-full text-gray-400 text-[10px] font-bold uppercase tracking-widest py-2">Ignorar por agora</button>
                     </div>
                 `;
 
@@ -532,7 +979,14 @@
                     <header class="flex items-center justify-between py-6">
                         <button onclick="toggleMenu()" class="text-gray-400 outline-none hover:text-teal-brand"><span class="material-symbols-outlined">menu</span></button>
                         <div class="flex items-center gap-4">
-                            <div class="flex flex-col items-end"><span class="text-[9px] font-black uppercase text-teal-brand tracking-widest">${levelData.rank}</span><div class="flex items-center gap-1 font-black text-sm"><span>Nível ${levelData.level}</span><span class="material-symbols-outlined text-orange-500 text-sm" style="font-variation-settings:'FILL' 1">stars</span></div></div>
+                            <div class="flex flex-col items-end">
+                                <span class="text-[9px] font-black uppercase text-teal-brand tracking-widest">${levelData.rank}</span>
+                                <div class="flex items-center gap-1 font-black text-sm">
+                                    <span class="text-orange-500 flex items-center gap-0.5"><span class="material-symbols-outlined text-base">local_fire_department</span> ${streak}</span>
+                                    <span class="mx-1 text-gray-300">|</span>
+                                    <span>Lvl ${levelData.level}</span>
+                                </div>
+                            </div>
                             <button onclick="navigate('profile')" class="dash-avatar-wrapper outline-none">
                                 <div class="${state.userData?.isPro ? 'dash-avatar-frame-pro' : 'dash-avatar-frame'}"></div>
                                 <img src="${photo}" class="dash-avatar-img" onerror="this.src='https://ui-avatars.com/api/?background=4EA8B1&color=fff&name=U'">
@@ -550,7 +1004,7 @@
 
                     ${state.userData?.activeQuest ? renderQuestCard(state.userData.activeQuest) : ''}
 
-                    ${state.userData?.pulseTimerActive ? `
+                    ${state.userData?.pulseTimerActive && !hasAnswered ? `
                     <div class="mb-6 p-5 rounded-3xl pulse-timer-active border flex items-center justify-between animate-pulse">
                         <div class="flex items-center gap-3"><span class="material-symbols-outlined text-teal-brand">history</span><div class="flex flex-col"><span class="text-[10px] font-black uppercase text-teal-brand tracking-widest">Ação Crítica</span><span id="pulse-countdown" class="text-sm font-bold">Processando...</span></div></div>
                         <button onclick="answerDailyPulse({category:'${pulse.cat}', value: 5})" class="bg-teal-brand text-white text-[9px] font-black uppercase px-4 py-2 rounded-full outline-none">Concluir</button>
@@ -564,7 +1018,7 @@
                     <div class="mb-6 p-6 rounded-[32px] bg-white dark:bg-[#141414] border dark:border-gray-800 soft-card-shadow text-center">
                         <p class="text-[9px] font-black uppercase text-gray-400 tracking-widest mb-4">Humor de Hoje</p>
                         <div class="flex justify-between items-center gap-2">
-                            ${[1,2,3,4,5].map(v => `<button onclick="setDailyMood(${v})" class="size-10 rounded-2xl bg-gray-50 dark:bg-black/40 flex items-center justify-center text-lg active:scale-90 transition-all hover:bg-teal-brand/20 border border-transparent hover:border-teal-brand/30 outline-none">${['🌑','🌘','🌗','🌖','🌕'][v-1]}</button>`).join('')}
+                            ${[1, 2, 3, 4, 5].map(v => `<button onclick="setDailyMood(${v})" class="size-10 rounded-2xl bg-gray-50 dark:bg-black/40 flex items-center justify-center text-lg active:scale-90 transition-all hover:bg-teal-brand/20 border border-transparent hover:border-teal-brand/30 outline-none">${['🌑', '🌘', '🌗', '🌖', '🌕'][v - 1]}</button>`).join('')}
                         </div>
                     </div>
                     
@@ -590,7 +1044,7 @@
                 </div>`;
             },
             history: () => {
-                const h = state.userData?.history || [], p = state.userData?.pillarScores || { health: 0, focus: 0, finance: 0, social: 0 };
+                const h = state.userData?.history || [], p = state.userData?.pillarScores || { health: 0, focus: 0, finance: 0, social: 0 }, moods = state.userData?.dailyMoods || {};
                 const sc = calculateGlobalScore(p);
                 const proj = calculateLifeProjection(p);
                 const low = getLowestPillar(p);
@@ -604,7 +1058,7 @@
                         <button onclick="navigate('assessment')" class="bg-charcoal dark:bg-teal-brand text-white px-10 py-5 rounded-3xl font-bold uppercase text-[10px] tracking-widest outline-none active:scale-95 transition-all">Iniciar Medição</button>
                     </div>`;
                 }
-                
+
                 return `<div class="p-6 fade-in min-h-screen bg-white dark:bg-background-dark px-6">
                     <header class="py-10 text-center flex justify-between items-center"><button onclick="toggleMenu()" class="material-symbols-outlined text-gray-400 outline-none">menu</button><h1 class="text-xl font-extrabold tracking-tight">Insights & Projeção</h1><button onclick="navigate('share')" class="material-symbols-outlined text-teal-brand text-2xl outline-none">ios_share</button></header>
                     
@@ -617,29 +1071,56 @@
                             ${renderHistoryAndProjectionChart(h, sc)}
                         </div>
                     </div>
-
-                    <section class="mb-8 glass-projection p-8 rounded-[40px] relative overflow-hidden border">
-                        <div class="relative z-10">
-                            <h3 class="text-xs font-black uppercase text-teal-brand tracking-[0.2em] mb-4">Projeção Futura</h3>
-                            <p class="text-lg font-extrabold leading-tight mb-6">Em 6 meses, seus hábitos atuais te levarão para aqui:</p>
-                            
-                            <div class="space-y-6">
-                                <div class="flex gap-4">
-                                    <div class="size-10 bg-amber-500/20 rounded-2xl flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-amber-500 text-xl">warning</span></div>
-                                    <div><p class="text-xs font-black uppercase text-amber-500 tracking-widest mb-1">Risco Futuro</p><p class="text-[11px] text-gray-400 font-semibold leading-relaxed">${proj.risk}</p></div>
-                                </div>
-                                <div class="flex gap-4">
-                                    <div class="size-10 bg-teal-brand/20 rounded-2xl flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-teal-brand text-xl">verified</span></div>
-                                    <div><p class="text-xs font-black uppercase text-teal-brand tracking-widest mb-1">Ponto de Força</p><p class="text-[11px] text-gray-400 font-semibold leading-relaxed">${proj.benefit}</p></div>
-                                </div>
-                            </div>
-
-                            <div class="mt-8 pt-6 border-t dark:border-white/10 flex justify-between items-center">
-                                <div class="flex flex-col"><span class="text-[8px] font-black text-gray-400 uppercase">Score Previsto</span><span class="text-2xl font-black text-teal-brand">${proj.expectedScore}</span></div>
-                                <button onclick="navigate('dashboard')" class="text-[9px] font-black uppercase tracking-widest bg-charcoal dark:bg-teal-brand text-white px-6 py-3 rounded-2xl active:scale-95 transition-all outline-none">Ajustar Curso</button>
-                            </div>
+                    <div class="mb-8 p-6 bg-white dark:bg-[#141414] rounded-[32px] border dark:border-gray-800 soft-card-shadow text-center relative overflow-hidden">
+                        ${!state.userData?.isPro ? renderProLock('Radar de Equilíbrio') : ''}
+                        <div class="${!state.userData?.isPro ? 'blur-sm opacity-30 select-none pointer-events-none' : ''}">
+                             <h3 class="text-[9px] font-black uppercase text-gray-400 tracking-widest mb-4">Radar de Equilíbrio</h3>
+                             ${renderRadarChart(p)}
                         </div>
-                    </section>
+                    </div>
+                    
+                    <div class="mb-8 p-6 bg-white dark:bg-[#141414] rounded-[32px] border dark:border-gray-800 soft-card-shadow text-center relative overflow-hidden">
+                        ${!state.userData?.isPro ? renderProLock('Correlação Humor x Score') : ''}
+                        <div class="${!state.userData?.isPro ? 'blur-sm opacity-30 select-none pointer-events-none' : ''}">
+                             <h3 class="text-[9px] font-black uppercase text-gray-400 tracking-widest mb-4">Correlação Humor x Score</h3>
+                             ${renderMoodCorrelation(h, moods)}
+                        </div>
+                    </div>
+
+                    <section class="mb-8 p-8 rounded-[40px] relative overflow-hidden border custom-glass-border">
+            ${!state.userData?.isPro ? `
+                        <div class="absolute inset-0 z-20 backdrop-blur-md bg-white/30 dark:bg-black/40 flex flex-col items-center justify-center text-center p-6">
+                            <div class="size-12 bg-charcoal text-white rounded-2xl flex items-center justify-center mb-4 shadow-xl">
+                                <span class="material-symbols-outlined text-2xl">lock</span>
+                            </div>
+                            <h3 class="text-lg font-black text-charcoal dark:text-white leading-tight mb-2">Projeção Futura</h3>
+                            <p class="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-6">Recurso Exclusivo Pro</p>
+                            <button onclick="navigate('profile')" class="bg-teal-brand text-white px-8 py-3 rounded-full font-bold uppercase text-[10px] tracking-widest shadow-lg shadow-teal-brand/30 active:scale-95 transition-all">Desbloquear Agora</button>
+                        </div>
+                        ` : ''
+                    }
+
+        <div class="relative z-10 ${!state.userData?.isPro ? 'blur-sm grayscale opacity-30 select-none pointer-events-none' : ''}">
+            <h3 class="text-xs font-black uppercase text-teal-brand tracking-[0.2em] mb-4">Projeção Futura</h3>
+            <p class="text-lg font-extrabold leading-tight mb-6">Em 6 meses, seus hábitos atuais te levarão para aqui:</p>
+
+            <div class="space-y-6">
+                <div class="flex gap-4">
+                    <div class="size-10 bg-amber-500/20 rounded-2xl flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-amber-500 text-xl">warning</span></div>
+                    <div><p class="text-xs font-black uppercase text-amber-500 tracking-widest mb-1">Risco Futuro</p><p class="text-[11px] text-gray-400 font-semibold leading-relaxed">${proj.risk}</p></div>
+                </div>
+                <div class="flex gap-4">
+                    <div class="size-10 bg-teal-brand/20 rounded-2xl flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-teal-brand text-xl">verified</span></div>
+                    <div><p class="text-xs font-black uppercase text-teal-brand tracking-widest mb-1">Ponto de Força</p><p class="text-[11px] text-gray-400 font-semibold leading-relaxed">${proj.benefit}</p></div>
+                </div>
+            </div>
+
+            <div class="mt-8 pt-6 border-t dark:border-white/10 flex justify-between items-center">
+                <div class="flex flex-col"><span class="text-[8px] font-black text-gray-400 uppercase">Score Previsto</span><span class="text-2xl font-black text-teal-brand">${proj.expectedScore}</span></div>
+                <button onclick="navigate('dashboard')" class="text-[9px] font-black uppercase tracking-widest bg-charcoal dark:bg-teal-brand text-white px-6 py-3 rounded-2xl active:scale-95 transition-all outline-none">Ajustar Curso</button>
+            </div>
+        </div>
+                    </section >
 
                     <div class="p-6 rounded-3xl bg-charcoal text-white soft-card-shadow mb-8 border border-white/5"><span class="text-[9px] font-extrabold uppercase tracking-widest text-gray-400">Próxima Alavanca</span><h4 class="text-lg font-bold mt-1">${getActionForPillar(low)}</h4></div>
                     
@@ -653,15 +1134,15 @@
                 const p = state.userData?.pillarScores || { health: 0, focus: 0, finance: 0, social: 0 }, sc = calculateGlobalScore(p);
                 const levelData = calculateLevel(state.userData?.history || [], sc);
                 const photo = state.userData?.photoBase64 || state.user?.photoURL || 'https://ui-avatars.com/api/?background=4EA8B1&color=fff&name=' + (state.user?.displayName || 'U');
-                
-                return `<div class="p-8 fade-in min-h-screen bg-bg-off-white flex flex-col">
+
+                return `<div class="p-8 fade-in min-h-screen bg-bg-off-white flex flex-col" >
                     <header class="py-6 flex items-center justify-between mb-4">
                         <button onclick="navigate('history')" class="material-symbols-outlined text-charcoal/30">arrow_back_ios</button>
                         <span class="text-[10px] font-black uppercase tracking-widest text-charcoal/40">Status de Performance</span>
                         <div class="size-6"></div>
                     </header>
                     
-                    <!-- Card de Conquista Light Ultra Moderno -->
+                    <!--Card de Conquista Light Ultra Moderno-- >
                     <div id="capture-area" class="share-canvas">
                         <div class="share-bg-glow"></div>
                         <header class="relative z-10 flex flex-col items-center text-center">
@@ -685,7 +1166,7 @@
                                         <div class="flex flex-col items-center">
                                             <span class="material-symbols-outlined text-teal-brand/30 text-xl mb-2">${getPillarIcon(k)}</span>
                                             <span class="text-[11px] font-black text-charcoal">${p[k]}</span>
-                                            <span class="text-[7px] font-bold text-gray-300 uppercase">${translateCategory(k).substring(0,3)}</span>
+                                            <span class="text-[7px] font-bold text-gray-300 uppercase">${translateCategory(k).substring(0, 3)}</span>
                                         </div>
                                     `).join('')}
                                 </div>
@@ -694,7 +1175,7 @@
 
                         <footer class="relative z-10 text-center mt-12 flex flex-col items-center gap-4">
                             <div class="px-6 py-2 rounded-2xl bg-gray-50 text-charcoal/40 text-[8px] font-black uppercase tracking-widest border border-gray-100">
-                                ${levelData.rank} • Nível ${levelData.level}
+                                ${levelData.rank} ⬢ Nível ${levelData.level}
                             </div>
                             <p class="text-[8px] font-black text-charcoal/20 uppercase tracking-[0.3em]">Meça sua vida em: lifescore.app</p>
                         </footer>
@@ -708,22 +1189,23 @@
                             O LifeScore analisa sua performance real nos pilares de<br/>Saúde, Foco, Finanças e Vida Social.
                         </p>
                     </div>
-                </div>`;
+                </div> `;
             },
             journal: () => `
-                <div class="flex flex-col min-h-screen bg-bg-off-white dark:bg-black px-6 fade-in">
+            <div class="flex flex-col min-h-screen bg-bg-off-white dark:bg-black px-6 fade-in" >
                     <header class="py-10 text-center flex justify-between items-center"><button onclick="toggleMenu()" class="material-symbols-outlined text-gray-400 outline-none">menu</button><h1 class="text-xl font-extrabold tracking-tight">Diário de Bordo</h1><div class="size-10"></div></header>
                     <main class="bg-white dark:bg-[#141414] p-8 rounded-[40px] shadow-sm border dark:border-gray-800">
                         <p class="text-lg font-extrabold leading-tight mb-6">Qual evento mais influenciou seu score nesta semana?</p>
                         <textarea id="journal-input" class="w-full h-40 bg-gray-50 dark:bg-black/30 border-none rounded-2xl p-6 text-sm focus:ring-1 focus:ring-teal-brand text-charcoal dark:text-white outline-none" placeholder="Escreva aqui...">${state.userData?.journalNote || ''}</textarea>
                         <button onclick="saveNote()" class="w-full mt-8 bg-charcoal dark:bg-teal-brand text-white py-5 rounded-2xl font-bold text-sm active:scale-95 transition-all outline-none uppercase tracking-widest">Salvar Notas</button>
                     </main>
-                </div>`,
+                </div> `,
             profile: () => {
                 const pro = state.userData?.isPro, fc = pro ? "avatar-frame-pro" : "avatar-frame";
                 const pURL = state.userData?.photoBase64 || state.user?.photoURL || 'https://ui-avatars.com/api/?background=4EA8B1&color=fff&name=' + (state.user?.displayName || 'U');
                 const b = state.userData?.badges || [];
-                return `<div class="flex flex-col min-h-screen bg-white dark:bg-background-dark px-6 fade-in">
+                const themes = ['teal-brand', 'indigo-500', 'rose-500', 'amber-500', 'violet-500'];
+                return `<div class="flex flex-col min-h-screen bg-white dark:bg-background-dark px-6 fade-in pb-32" >
                     <header class="py-10 flex justify-between items-center"><button onclick="toggleMenu()" class="material-symbols-outlined text-gray-400">menu</button><h1 class="text-base font-bold">Perfil</h1><div class="size-10"></div></header>
                     <main class="flex flex-col items-center">
                         <div class="avatar-container group cursor-pointer mb-6" onclick="triggerPhotoSelect()">
@@ -733,6 +1215,49 @@
                         <input type="file" id="photo-input" class="hidden" accept="image/*" onchange="handlePhotoUpload(event)">
                         <h2 class="text-2xl font-black">${state.user?.displayName || 'Usuário'}</h2>
                         <p class="text-gray-400 text-sm mb-8">${state.user?.email}</p>
+                        
+                        <div class="w-full mb-10 relative">
+                            <p class="text-[9px] font-black uppercase text-teal-brand tracking-widest mb-4">Personalização (Pro)</p>
+                            <div class="flex gap-3 justify-center ${!pro ? 'blur-sm grayscale opacity-50 pointer-events-none' : ''}">
+                                ${themes.map(c => {
+                    const colors = {
+                        'teal-brand': 'rgb(78, 168, 177)',
+                        'indigo-500': '#6366f1',
+                        'rose-500': '#f43f5e',
+                        'amber-500': '#f59e0b',
+                        'violet-500': '#8b5cf6'
+                    };
+                    return `<button onclick="setProTheme('${c}')" class="size-8 rounded-full border-2 border-white dark:border-[#141414] shadow-lg active:scale-90 transition-all ${state.userData?.accentColor === c ? 'ring-2 ring-offset-2 ring-gray-200 dark:ring-gray-700' : ''}" style="background-color: ${colors[c] || colors['teal-brand']}"></button>`;
+                }).join('')}
+                            </div>
+                            ${!pro ? `
+                            <button onclick="handleTogglePro()" class="absolute inset-0 z-10 flex items-center justify-center outline-none group">
+                                <div class="bg-charcoal text-white text-[9px] font-bold px-3 py-1.5 rounded-full uppercase flex items-center gap-2 shadow-lg group-hover:scale-105 transition-transform">
+                                    <span class="material-symbols-outlined text-xs">lock</span> Pro
+                                </div>
+                            </button>
+                            ` : ''}
+                        </div>
+
+                         <div class="w-full mb-10">
+                            <p class="text-[9px] font-black uppercase text-teal-brand tracking-widest mb-4">Gestão de Dados</p>
+                            <button onclick="handleRecalibrate()" class="w-full bg-gray-50 dark:bg-[#1a1a1a] p-4 rounded-2xl flex items-center justify-between group active:scale-95 transition-all outline-none border border-transparent hover:border-teal-brand/20 mb-3">
+                                <div class="flex items-center gap-3">
+                                    <div class="size-10 rounded-full bg-teal-brand/10 flex items-center justify-center text-teal-brand"><span class="material-symbols-outlined">tune</span></div>
+                                    <div class="text-left"><h4 class="text-xs font-bold text-charcoal dark:text-white">Recalibrar Score</h4><p class="text-[9px] text-gray-400">Fazer análise completa</p></div>
+                                </div>
+                                <span class="material-symbols-outlined text-gray-300 group-hover:text-teal-brand">chevron_right</span>
+                            </button>
+
+                            <button onclick="${pro ? 'exportDataAsCSV()' : 'handleTogglePro()'}" class="w-full bg-gray-50 dark:bg-[#1a1a1a] p-4 rounded-2xl flex items-center justify-between group active:scale-95 transition-all outline-none border border-transparent hover:border-teal-brand/20 relative overflow-hidden">
+                                <div class="flex items-center gap-3">
+                                    <div class="size-10 rounded-full bg-teal-brand/10 flex items-center justify-center text-teal-brand"><span class="material-symbols-outlined">download</span></div>
+                                    <div class="text-left"><h4 class="text-xs font-bold text-charcoal dark:text-white">Exportar Dados</h4><p class="text-[9px] text-gray-400">CSV Completo (Pro)</p></div>
+                                </div>
+                                <span class="material-symbols-outlined text-gray-300 group-hover:text-teal-brand">${pro ? 'chevron_right' : 'lock'}</span>
+                                ${!pro ? '<div class="absolute inset-0 bg-white/50 dark:bg-black/50 backdrop-blur-[1px] flex items-center justify-center z-10"><div class="bg-charcoal text-white text-[9px] font-bold px-3 py-1.5 rounded-full uppercase flex items-center gap-2 shadow-lg"><span class="material-symbols-outlined text-xs">lock</span> Pro</div></div>' : ''}
+                            </button>
+                        </div>
                         
                         <p class="text-[9px] font-black uppercase text-teal-brand tracking-widest mb-6">Conquistas & Badges</p>
                         <div class="w-full grid grid-cols-4 gap-4 mb-10">
@@ -759,7 +1284,7 @@
 
         function renderQuestCard(q) {
             const perc = (q.progress / q.target) * 100;
-            return `<div class="mb-6 p-6 rounded-[32px] bg-charcoal text-white relative overflow-hidden fade-in border border-white/10">
+            return `<div class="mb-6 p-6 rounded-[32px] bg-charcoal text-white relative overflow-hidden fade-in border border-white/10" >
                 <div class="absolute -top-10 -right-10 size-32 bg-teal-brand opacity-20 blur-3xl"></div>
                 <div class="flex items-center gap-4 mb-4">
                     <div class="size-10 rounded-2xl bg-teal-brand/20 flex items-center justify-center shrink-0">
@@ -794,10 +1319,10 @@
 
         function renderHistoryAndProjectionChart(h, current) {
             const last = h.slice(-5);
-            let html = last.map(e => `<div class="flex-1 bg-gray-100 dark:bg-white/10 rounded-t-xl" style="height: ${e.score}%;"></div>`).join('');
-            html += `<div class="flex-1 bg-teal-brand rounded-t-xl" style="height: ${current}%;"></div>`;
+            let html = last.map(e => `<div class="flex-1 bg-gray-100 dark:bg-white/10 rounded-t-xl" style = "height: ${e.score}%;" ></div> `).join('');
+            html += `<div class="flex-1 bg-teal-brand rounded-t-xl" style = "height: ${current}%;" ></div> `;
             const proj = calculateLifeProjection(state.userData?.pillarScores).expectedScore;
-            html += `<div class="flex-1 border-2 border-dashed border-teal-brand/40 bg-teal-brand/5 rounded-t-xl" style="height: ${proj}%;"></div>`;
+            html += `<div class="flex-1 border-2 border-dashed border-teal-brand/40 bg-teal-brand/5 rounded-t-xl" style = "height: ${proj}%;" ></div> `;
             return html;
         }
 
@@ -808,15 +1333,15 @@
             return { level, rank: ranks[Math.min(Math.floor(level / 3), 4)] };
         }
 
-        function calculateGlobalScore(p) { 
-            if(!p) return 0;
+        function calculateGlobalScore(p) {
+            if (!p) return 0;
             const v = Object.entries(p); if (v.length === 0) return 0;
-            
+
             // Peso dinâmico baseado em Quest ativa
             let total = 0;
             let count = 0;
             const qPillar = state.userData?.activeQuest?.pillar;
-            
+
             v.forEach(([key, val]) => {
                 const weight = (qPillar === key) ? 2 : 1; // Dobra o peso se for pilar da quest
                 total += (val * weight);
@@ -828,8 +1353,8 @@
             return Math.round((avg * 0.7) + (min * 0.3));
         }
 
-        function getLowestPillar(p) { return Object.entries(p || {health:0}).sort(([,a], [,b]) => a - b)[0][0]; }
-        function getHighestPillar(p) { return Object.entries(p || {health:0}).sort(([,a], [,b]) => b - a)[0][0]; }
+        function getLowestPillar(p) { return Object.entries(p || { health: 0 }).sort(([, a], [, b]) => a - b)[0][0]; }
+        function getHighestPillar(p) { return Object.entries(p || { health: 0 }).sort(([, a], [, b]) => b - a)[0][0]; }
         function getPillarIcon(k) { return { health: 'favorite', focus: 'center_focus_strong', finance: 'account_balance_wallet', social: 'diversity_3' }[k] || 'star'; }
         function getActionForPillar(k) { return { finance: "Corte uma compra emocional agora.", health: "Beba 500ml de água imediatamente.", focus: "Trabalhe 30min sem nenhuma tela extra.", social: "Ligue para um parente por 5 minutos." }[k] || "Ação total."; }
         function translateCategory(c) { return { finance: 'Finanças', health: 'Saúde', focus: 'Foco', social: 'Social' }[c] || c; }
@@ -838,7 +1363,7 @@
         function renderPillarCard(label, score, grad) {
             const icons = { 'Saúde': 'favorite', 'Foco': 'center_focus_strong', 'Finanças': 'account_balance_wallet', 'Social': 'diversity_3' };
             const iconColor = label === 'Saúde' ? 'text-emerald-500' : (label === 'Foco' ? 'text-blue-500' : (label === 'Finanças' ? 'text-teal-600' : 'text-violet-500'));
-            return `<div class="relative flex items-center justify-between p-6 rounded-[32px] bg-white dark:bg-[#141414] border dark:border-gray-800 soft-card-shadow active:scale-[0.98] transition-all overflow-hidden shrink-0"><div class="flex-1 z-10"><p class="text-gray-400 text-[10px] font-extrabold uppercase tracking-widest">${label}</p><div class="flex items-baseline gap-1 mt-1"><p class="text-4xl font-black">${score}</p><span class="text-gray-300 text-xs font-bold">/100</span></div><div class="mt-4 h-1 w-full bg-gray-50 dark:bg-black/40 rounded-full overflow-hidden"><div class="h-full ${grad}" style="width: ${score}%"></div></div></div><div class="w-12 h-12 flex items-center justify-center animate-premium-icon ${iconColor} relative flex-shrink-0"><div class="icon-blob"></div><span class="material-symbols-outlined text-4xl font-light">${icons[label]}</span></div></div>`;
+            return `<div class="relative flex items-center justify-between p-6 rounded-[32px] bg-white dark:bg-[#141414] border dark:border-gray-800 soft-card-shadow active:scale-[0.98] transition-all overflow-hidden shrink-0" ><div class="flex-1 z-10"><p class="text-gray-400 text-[10px] font-extrabold uppercase tracking-widest">${label}</p><div class="flex items-baseline gap-1 mt-1"><p class="text-4xl font-black">${score}</p><span class="text-gray-300 text-xs font-bold">/100</span></div><div class="mt-4 h-1 w-full bg-gray-50 dark:bg-black/40 rounded-full overflow-hidden"><div class="h-full ${grad}" style="width: ${score}%"></div></div></div><div class="w-12 h-12 flex items-center justify-center animate-premium-icon ${iconColor} relative flex-shrink-0"><div class="icon-blob"></div><span class="material-symbols-outlined text-4xl font-light">${icons[label]}</span></div></div> `;
         }
 
         setInterval(() => {
@@ -876,4 +1401,5 @@
         }
     </script>
 </body>
+
 </html>
