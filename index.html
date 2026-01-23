@@ -1018,7 +1018,10 @@
                     <div class="mb-6 p-6 rounded-[32px] bg-white dark:bg-[#141414] border dark:border-gray-800 soft-card-shadow text-center">
                         <p class="text-[9px] font-black uppercase text-gray-400 tracking-widest mb-4">Humor de Hoje</p>
                         <div class="flex justify-between items-center gap-2">
-                            ${[1, 2, 3, 4, 5].map(v => `<button onclick="setDailyMood(${v})" class="size-10 rounded-2xl bg-gray-50 dark:bg-black/40 flex items-center justify-center text-lg active:scale-90 transition-all hover:bg-teal-brand/20 border border-transparent hover:border-teal-brand/30 outline-none">${['🌑', '🌘', '🌗', '🌖', '🌕'][v - 1]}</button>`).join('')}
+                            ${[1, 2, 3, 4, 5].map(v => {
+                    const isSelected = state.userData?.dailyMoods?.[todayKey] === v;
+                    return `<button onclick="setDailyMood(${v})" class="size-10 rounded-2xl flex items-center justify-center text-lg active:scale-90 transition-all outline-none ${isSelected ? 'opacity-80 bg-teal-brand text-white shadow-lg shadow-teal-brand/30 ring-2 ring-offset-2 ring-teal-brand dark:ring-offset-black' : 'bg-gray-50 dark:bg-black/40 hover:bg-teal-brand/20 border border-transparent hover:border-teal-brand/30'}">${['🌑', '🌘', '🌗', '🌖', '🌕'][v - 1]}</button>`;
+                }).join('')}
                         </div>
                     </div>
                     
