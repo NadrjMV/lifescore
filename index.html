@@ -11,6 +11,7 @@
         rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
         rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.2/dist/confetti.browser.min.js"></script>
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
@@ -65,6 +66,21 @@
             const modal = document.getElementById('global-modal'), overlay = document.getElementById('modal-overlay');
             overlay.classList.replace('opacity-100', 'opacity-0'); modal.classList.replace('scale-100', 'scale-90'); modal.classList.replace('opacity-100', 'opacity-0');
             setTimeout(() => { overlay.classList.add('hidden'); modal.classList.add('hidden'); }, 300);
+        };
+
+        window.startCelebration = () => {
+            const count = 200;
+            const defaults = { origin: { y: 0.7 } };
+
+            function fire(particleRatio, opts) {
+                confetti({ ...defaults, ...opts, particleCount: Math.floor(count * particleRatio) });
+            }
+
+            fire(0.25, { spread: 26, startVelocity: 55 });
+            fire(0.2, { spread: 60 });
+            fire(0.35, { spread: 100, decay: 0.91, scalar: 0.8 });
+            fire(0.1, { spread: 120, startVelocity: 25, decay: 0.92, scalar: 1.2 });
+            fire(0.1, { spread: 120, startVelocity: 45 });
         };
 
         // Compressão simples de foto pra não estourar o limite de doc do firestore
@@ -188,6 +204,7 @@
 
             console.log("Saving pulse updates:", updates);
             await updateDoc(userRef, updates);
+            if (impact) startCelebration();
             showToast(impact ? "Ofensiva Registrada!" : "Pular por hoje", impact ? "local_fire_department" : "skip_next");
         };
 
@@ -342,6 +359,7 @@
                 activeQuest: null
             });
             showModal("Quest Concluída!", `Parabéns! Você provou disciplina e ganhou o Badge de Mestre.`, "workspace_premium");
+            startCelebration();
         };
 
         const checkDailyPulseTrigger = () => {
@@ -365,9 +383,81 @@
             document.documentElement.style.setProperty('--brand-rgb', rgbs[color] || '78 168 177');
         };
 
+        const updateSidebarTrialStatus = () => {
+            const container = document.getElementById('sidebar-trial-status');
+            if (!container) return;
+            if (state.trialActive) {
+                container.innerHTML = `<div class="mt-1 bg-teal-brand/10 text-teal-brand px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider inline-block">Trial: ${state.trialDaysLeft}d</div>`;
+            } else {
+                container.innerHTML = '';
+            }
+        };
+
         const checkTrialStatus = () => {
             if (state.userData?.isPro) { state.trialExpired = false; return; }
-            state.trialExpired = (Date.now() - state.userData.createdAt) > (7 * 24 * 60 * 60 * 1000);
+
+            const now = Date.now();
+            const createdAt = state.userData.createdAt || now;
+            const diffTime = Math.abs(now - createdAt);
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+            const daysLeft = 7 - diffDays;
+
+            state.trialDaysLeft = Math.max(0, daysLeft);
+
+            if (diffDays <= 7) {
+                // ACTIVE TRIAL
+                state.userData.isPro = true; // Temporary Override
+                state.trialActive = true;
+
+                // Welcome Modal Trigger
+                if (!state.userData.hasSeenTrialModal) {
+                    setTimeout(() => {
+                        const modal = document.getElementById('trial-welcome-modal');
+                        modal.classList.remove('hidden');
+                        setTimeout(() => {
+                            modal.classList.replace('opacity-0', 'opacity-100');
+                            modal.classList.replace('scale-90', 'scale-100');
+                            startCelebration();
+                        }, 100);
+                    }, 500);
+                }
+
+                // Expiry Warning Trigger (< 24h)
+                if (daysLeft <= 1 && !state.userData.hasSeenExpiryWarning) {
+                    setTimeout(() => {
+                        const modal = document.getElementById('trial-warning-modal');
+                        modal.classList.remove('hidden');
+                        setTimeout(() => {
+                            modal.classList.replace('opacity-0', 'opacity-100');
+                            modal.classList.replace('scale-90', 'scale-100');
+                        }, 100);
+                        updateDoc(doc(db, "users", state.user.uid), { hasSeenExpiryWarning: true });
+                    }, 2000);
+                }
+
+            } else {
+                // EXPIRED TRIAL
+                state.trialExpired = true;
+                state.trialActive = false;
+                state.userData.isPro = false;
+            }
+            updateSidebarTrialStatus();
+        };
+
+        window.startTrial = async () => {
+            const modal = document.getElementById('trial-welcome-modal');
+            modal.classList.replace('opacity-100', 'opacity-0');
+            modal.classList.replace('scale-100', 'scale-90');
+            setTimeout(() => modal.classList.add('hidden'), 300);
+            await updateDoc(doc(db, "users", state.user.uid), { hasSeenTrialModal: true });
+            showToast("Trial Ativado! Aproveite.", "verified");
+        };
+
+        window.closeTrialWarning = () => {
+            const modal = document.getElementById('trial-warning-modal');
+            modal.classList.replace('opacity-100', 'opacity-0');
+            modal.classList.replace('scale-100', 'scale-90');
+            setTimeout(() => modal.classList.add('hidden'), 300);
         };
 
         window.answerQuestion = async (isYes) => {
@@ -580,6 +670,35 @@
             <div id="pulse-content" class="text-center"></div>
         </div>
 
+        <div id="trial-welcome-modal"
+            class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] bg-white dark:bg-[#111] rounded-[40px] p-8 z-[120] hidden opacity-0 scale-90 transition-all border dark:border-gray-800 text-center shadow-2xl">
+            <div class="size-20 bg-teal-brand/10 mx-auto flex items-center justify-center rounded-full mb-6">
+                <span class="material-symbols-outlined text-teal-brand text-4xl">celebration</span>
+            </div>
+            <h3 class="text-2xl font-black text-charcoal dark:text-white mb-2">Bem-vindo(a)!</h3>
+            <p class="text-gray-400 text-sm leading-relaxed mb-8">Como presente de boas-vindas, você ganhou <strong
+                    class="text-teal-brand">7 dias de acesso Pro</strong> gratuitamente.</p>
+            <button onclick="startTrial()"
+                class="w-full bg-teal-brand text-white py-4 rounded-3xl font-bold uppercase text-[10px] tracking-widest shadow-xl shadow-teal-brand/20 active:scale-95 transition-all outline-none">Resgatar
+                Presente</button>
+        </div>
+
+        <div id="trial-warning-modal"
+            class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] bg-white dark:bg-[#111] rounded-[40px] p-8 z-[120] hidden opacity-0 scale-90 transition-all border dark:border-gray-800 text-center shadow-2xl">
+            <div class="size-20 bg-amber-500/10 mx-auto flex items-center justify-center rounded-full mb-6">
+                <span class="material-symbols-outlined text-amber-500 text-4xl">hourglass_bottom</span>
+            </div>
+            <h3 class="text-xl font-black text-charcoal dark:text-white mb-2">Última Chance!</h3>
+            <p class="text-gray-400 text-sm leading-relaxed mb-8">Seu teste Pro acaba em menos de 24h. Assine agora para
+                não perder seus gráficos e ferramentas exclusivas.</p>
+            <button onclick="handleTogglePro(); document.getElementById('trial-warning-modal').classList.add('hidden')"
+                class="w-full bg-charcoal dark:bg-white dark:text-charcoal text-white py-4 rounded-3xl font-bold uppercase text-[10px] tracking-widest shadow-lg active:scale-95 transition-all outline-none">Assinar
+                LifeScore Pro</button>
+            <button onclick="closeTrialWarning()"
+                class="w-full text-gray-400 text-[10px] font-bold uppercase tracking-widest py-4">Continuar
+                Grátis</button>
+        </div>
+
         <div id="upsell-sheet"
             class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white dark:bg-[#111] rounded-t-[40px] p-10 z-[80] translate-y-full transition-transform duration-500 border-t dark:border-gray-800 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.3)]">
             <div class="w-12 h-1.5 bg-gray-200 dark:bg-gray-800 rounded-full mx-auto mb-8"></div>
@@ -599,9 +718,13 @@
 
         <aside id="sidebar"
             class="fixed top-0 left-0 h-full w-[280px] bg-white dark:bg-[#111] z-[70] sidebar-transition -translate-x-full shadow-2xl p-8 flex flex-col border-r dark:border-gray-800">
-            <div class="flex justify-between items-center mb-12"><span
-                    class="text-xs font-black uppercase tracking-widest text-teal-brand">LifeScore</span><button
-                    onclick="toggleMenu()" class="material-symbols-outlined text-gray-400 outline-none">close</button>
+            <div class="flex justify-between items-center mb-12">
+                <div class="flex flex-col">
+                    <span class="text-xs font-black uppercase tracking-widest text-teal-brand">LifeScore</span>
+                    <div id="sidebar-trial-status"></div>
+                </div>
+                <button onclick="toggleMenu()"
+                    class="material-symbols-outlined text-gray-400 outline-none">close</button>
             </div>
             <nav class="flex-1 space-y-6">
                 <button onclick="navigate('dashboard'); toggleMenu();"
@@ -1220,6 +1343,17 @@
                         <p class="text-gray-400 text-sm mb-8">${state.user?.email}</p>
                         
                         <div class="w-full mb-10 relative">
+                            ${state.trialActive ? `
+                            <div class="mb-8 p-6 bg-gray-50 dark:bg-[#1a1a1a] rounded-3xl border border-teal-brand/20 relative overflow-hidden">
+                                <div class="absolute top-0 left-0 h-1 bg-teal-brand transition-all duration-1000" style="width: ${(state.trialDaysLeft / 7) * 100}%"></div>
+                                <div class="flex justify-between items-center mb-2">
+                                    <span class="text-[10px] font-black uppercase text-teal-brand tracking-widest">Trial Pro Ativo</span>
+                                    <span class="text-xs font-bold text-charcoal dark:text-white">${state.trialDaysLeft} dias restantes</span>
+                                </div>
+                                <p class="text-[10px] text-gray-400 leading-relaxed">Você tem acesso total. O trial expira automaticamente em breve.</p>
+                            </div>
+                            ` : ''}
+
                             <p class="text-[9px] font-black uppercase text-teal-brand tracking-widest mb-4">Personalização (Pro)</p>
                             <div class="flex gap-3 justify-center ${!pro ? 'blur-sm grayscale opacity-50 pointer-events-none' : ''}">
                                 ${themes.map(c => {
