@@ -307,7 +307,7 @@
                     lastLoginTimestamp: now
                 });
 
-                showModal("Erosão de Hábito", `Você ficou ${missedDays} dia(s) longe. Seus pilares perderam ${penalty} pontos por falta de manutenção.`, "trending_down");
+                showModal("Erosão de Hábito", `Você ficou ${missedDays} dia(s) longe. Infelizmente seus pilares perderam ${penalty} pontos por falta de manutenção 🫤`, "trending_down");
             } else {
                 await updateDoc(doc(db, "users", state.user.uid), { lastLoginTimestamp: now });
             }
